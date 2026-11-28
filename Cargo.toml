@@ -14,11 +14,13 @@ napi = { version = "=3.9.3", default-features = false, features = ["napi6", "asy
 napi-derive = "=3.5.6"
 tokio-postgres = { version = "=0.7.18", features = ["with-serde_json-1", "with-uuid-1", "with-time-0_3"] }
 deadpool-postgres = "=0.14.1"
-tokio = { version = "=1.52.3", features = ["rt", "time", "sync", "macros"] }
+tokio = { version = "=1.54.1", features = ["rt", "time", "sync", "macros"] }
 serde_json = { version = "=1.0.150", features = ["float_roundtrip"] }
 bytes = "=1.12.0"
 uuid = "=1.23.3"
 time = "=0.3.49"
+ctutils = "=0.4.8"
+chacha20 = { version = "=0.10.2", default-features = false }
 
 [build-dependencies]
 napi-build = "=2.3.2"
