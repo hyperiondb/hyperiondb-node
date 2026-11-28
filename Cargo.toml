@@ -15,7 +15,7 @@ napi-derive = "=3.5.6"
 tokio-postgres = { version = "=0.7.18", features = ["with-serde_json-1", "with-uuid-1", "with-time-0_3"] }
 deadpool-postgres = "=0.14.1"
 tokio = { version = "=1.52.3", features = ["rt", "time", "sync", "macros"] }
-serde_json = "=1.0.150"
+serde_json = { version = "=1.0.150", features = ["float_roundtrip"] }
 bytes = "=1.12.0"
 time = "=0.3.49"
 uuid = "=1.23.3"

@@ -89,6 +89,11 @@ test('jsonb object and array parameters', async () => {
   assert.deepEqual(r.b, [1, 'two', 3])
 })
 
+test('jsonb numbers decode to the exact double', async () => {
+  const [r] = await pool.query("select '[25.279460906982422, 54.685184478759766]'::jsonb a")
+  assert.deepEqual(r.a, [25.279460906982422, 54.685184478759766])
+})
+
 test('bigint array round-trips losslessly', async () => {
   const [r] = await pool.query('select $1::int8[] xs', [[1n, 9007199254740993n, -5n]])
   assert.deepEqual(r.xs, [1n, 9007199254740993n, -5n])
