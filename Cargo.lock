@@ -326,6 +326,7 @@ dependencies = [
  "bytes",
  "chacha20",
  "ctutils",
+ "deadpool",
  "deadpool-postgres",
  "napi",
  "napi-build",

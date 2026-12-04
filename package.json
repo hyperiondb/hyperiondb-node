@@ -38,9 +38,9 @@
   "scripts": {
     "build": "napi build --platform --release",
     "build:debug": "napi build --platform",
-    "test": "node --test --test-concurrency=1 test/types.test.js test/retry.test.js test/fence.test.js",
+    "test": "node --test --test-concurrency=1 test/types.test.js test/retry.test.js test/pool.test.js test/fence.test.js",
     "test:chaos": "node --test test/chaos.test.js",
-    "test:all": "node --test --test-concurrency=1 test/types.test.js test/retry.test.js test/fence.test.js test/chaos.test.js"
+    "test:all": "node --test --test-concurrency=1 test/types.test.js test/retry.test.js test/pool.test.js test/fence.test.js test/chaos.test.js"
   },
   "devDependencies": {
     "@napi-rs/cli": "3.7.0"

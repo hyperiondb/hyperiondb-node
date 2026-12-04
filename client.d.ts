@@ -21,6 +21,15 @@ export interface PoolOptions {
   /** Server-enforced `statement_timeout` (ms) set on every pooled connection. */
   statementTimeoutMs?: number
   validationIntervalMs?: number
+  /** Close a pooled connection at checkout once it is this old. Defaults to 1800000 (30 min); 0 disables. */
+  maxLifetimeMs?: number
+  /**
+   * Close a pooled connection at checkout once it has not been used for this long, and set the
+   * server's `idle_session_timeout` to this value plus 30 s. Defaults to 0 (disabled).
+   */
+  idleTimeoutMs?: number
+  /** Prepared statements kept per connection; the cache is emptied when it reaches this size. Defaults to 200; 0 disables. */
+  maxCachedStatements?: number
   applicationName?: string
   /** Called once per query with timing and outcome. Errors thrown here are ignored. */
   logger?: (event: QueryEvent) => void

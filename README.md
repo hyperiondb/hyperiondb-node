@@ -57,6 +57,9 @@ const pool = createPool({
   acquireTimeoutMs: 5000,   // how long query() retries for a writable primary before throwing
   statementTimeoutMs: 30000,// server-enforced statement_timeout on every connection (optional)
   validationIntervalMs: 0,  // see "Failover behavior" below (optional)
+  maxLifetimeMs: 1800000,   // see "Connection lifetime" below (optional)
+  idleTimeoutMs: 0,         // see "Connection lifetime" below (optional)
+  maxCachedStatements: 200, // see "Connection lifetime" below (optional)
   logger: (e) => console.log(e.sql, e.durationMs, e.rowCount ?? e.error?.code), // optional
 })
 
@@ -91,6 +94,21 @@ way). The default `0` validates on every checkout.
 are busy past the window, `query` throws with `code === '53300'` instead of queueing forever.
 Auth failures (`28xxx`) and a missing database (`3D000`) are not retried — they throw
 immediately. A `query` after `end()` throws `pool is closed` immediately.
+
+### Connection lifetime
+
+Every `query` runs as a named prepared statement that stays in the server process of that
+connection until the statement or the connection is closed, so a long-lived connection that
+sees many distinct SQL texts keeps growing in server memory. Three options bound this:
+
+- `maxLifetimeMs` (default `1800000`, 30 minutes): at checkout, a connection older than this
+  is closed and replaced. `0` disables.
+- `idleTimeoutMs` (default `0`, disabled): at checkout, a connection unused for this long is
+  closed and replaced. The pool also sets `idle_session_timeout` to this value plus 30 s, so
+  the server closes connections the pool no longer uses. The pool hands out the most recently
+  returned connection first, so after a burst the surplus connections stay unused and close.
+- `maxCachedStatements` (default `200`): when a connection holds this many prepared
+  statements, they are all closed on the server and the cache starts again. `0` disables.
 
 ### Read scaling
 

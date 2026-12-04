@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::{BufMut, BytesMut};
+use deadpool::managed::QueueMode;
 use deadpool_postgres::{
     Connect, Hook, HookError, Manager, ManagerConfig, Object as PooledClient, Pool as DeadpoolPool,
     PoolError, RecyclingMethod,
@@ -26,6 +27,9 @@ type SqlResult = std::result::Result<IsNull, Box<dyn StdError + Sync + Send>>;
 type SqlError = Box<dyn StdError + Sync + Send>;
 
 const DRAIN_GRACE: Duration = Duration::from_millis(1000);
+const DEFAULT_MAX_LIFETIME_MS: u32 = 30 * 60 * 1000;
+const DEFAULT_MAX_CACHED_STATEMENTS: u32 = 200;
+const IDLE_SERVER_GRACE: Duration = Duration::from_secs(30);
 const ABORT_SLOT: &str = "__hyperiondbAbortFlag";
 
 #[napi]
@@ -45,6 +49,9 @@ pub struct PoolOptions {
     pub acquire_timeout_ms: Option<u32>,
     pub statement_timeout_ms: Option<u32>,
     pub validation_interval_ms: Option<u32>,
+    pub max_lifetime_ms: Option<u32>,
+    pub idle_timeout_ms: Option<u32>,
+    pub max_cached_statements: Option<u32>,
     pub mode: Option<String>,
     pub application_name: Option<String>,
 }
@@ -121,6 +128,7 @@ pub struct Pool {
     acquire_timeout: Duration,
     evict_read_only: bool,
     unavailable: &'static str,
+    statement_cap: usize,
 }
 
 #[napi]
@@ -153,8 +161,24 @@ impl Pool {
         if let Some(ms) = options.connect_timeout_ms {
             config.connect_timeout(Duration::from_millis(ms as u64));
         }
+        let max_lifetime = Duration::from_millis(
+            options.max_lifetime_ms.unwrap_or(DEFAULT_MAX_LIFETIME_MS) as u64,
+        );
+        let idle_timeout = Duration::from_millis(options.idle_timeout_ms.unwrap_or(0) as u64);
+        let statement_cap =
+            options.max_cached_statements.unwrap_or(DEFAULT_MAX_CACHED_STATEMENTS) as usize;
+        let mut server_options = Vec::new();
         if let Some(ms) = options.statement_timeout_ms {
-            config.options(format!("-c statement_timeout={ms}"));
+            server_options.push(format!("-c statement_timeout={ms}"));
+        }
+        if !idle_timeout.is_zero() {
+            server_options.push(format!(
+                "-c idle_session_timeout={}",
+                (idle_timeout + IDLE_SERVER_GRACE).as_millis()
+            ));
+        }
+        if !server_options.is_empty() {
+            config.options(server_options.join(" "));
         }
         if let Some(name) = &options.application_name {
             config.application_name(name.as_str());
@@ -192,7 +216,12 @@ impl Pool {
             }
         };
         let pool_size = options.pool_size.unwrap_or(10).max(1) as usize;
-        let mut builder = DeadpoolPool::builder(manager).max_size(pool_size);
+        let mut builder = DeadpoolPool::builder(manager)
+            .max_size(pool_size)
+            .queue_mode(QueueMode::Lifo);
+        if !max_lifetime.is_zero() || !idle_timeout.is_zero() {
+            builder = builder.pre_recycle(age_check(max_lifetime, idle_timeout));
+        }
         if matches!(routing, Routing::ReadWrite) {
             let interval =
                 Duration::from_millis(options.validation_interval_ms.unwrap_or(0) as u64);
@@ -213,6 +242,7 @@ impl Pool {
             acquire_timeout,
             evict_read_only: matches!(routing, Routing::ReadWrite),
             unavailable,
+            statement_cap,
         })
     }
 
@@ -233,7 +263,15 @@ impl Pool {
         loop {
             let remaining = self.acquire_timeout.saturating_sub(start.elapsed());
             let client = checkout(&self.inner, remaining, self.unavailable).await?;
-            let (result, clean) = run_query(&client, &sql, &params, timeout_ms, abort.clone()).await;
+            let (result, clean) = run_query(
+                &client,
+                &sql,
+                &params,
+                timeout_ms,
+                abort.clone(),
+                self.statement_cap,
+            )
+            .await;
             if !clean {
                 let _ = PooledClient::take(client);
                 return result;
@@ -259,6 +297,7 @@ impl Pool {
             client: Arc::new(Mutex::new(Some(client))),
             evict: Arc::new(AtomicBool::new(false)),
             poisoned: Arc::new(AtomicBool::new(false)),
+            statement_cap: self.statement_cap,
         })
     }
 
@@ -286,6 +325,7 @@ pub struct Transaction {
     client: Arc<Mutex<Option<PooledClient>>>,
     evict: Arc<AtomicBool>,
     poisoned: Arc<AtomicBool>,
+    statement_cap: usize,
 }
 
 #[napi]
@@ -306,8 +346,15 @@ impl Transaction {
             Error::from_reason("transaction: already committed or rolled back")
         })?;
         let abort = signal.map(|bridge| bridge.flag);
-        let (result, clean) =
-            run_query(client, &sql, &params.unwrap_or_default(), timeout_ms, abort).await;
+        let (result, clean) = run_query(
+            client,
+            &sql,
+            &params.unwrap_or_default(),
+            timeout_ms,
+            abort,
+            self.statement_cap,
+        )
+        .await;
         if !clean {
             self.poisoned.store(true, Ordering::Relaxed);
         }
@@ -427,7 +474,11 @@ async fn run_query(
     params: &[Param],
     timeout_ms: Option<u32>,
     abort: Option<Arc<AbortFlag>>,
+    statement_cap: usize,
 ) -> (Result<Vec<RowObject>>, bool) {
+    if statement_cap > 0 && client.statement_cache.size() >= statement_cap {
+        client.statement_cache.clear();
+    }
     let statement = match client.prepare_cached(sql).await {
         Ok(statement) => statement,
         Err(error) => return (Err(map_pg_error(error)), true),
@@ -551,6 +602,18 @@ async fn connect_and_spawn(
         let _ = connection.await;
     });
     Ok((client, handle))
+}
+
+fn age_check(max_lifetime: Duration, idle_timeout: Duration) -> Hook {
+    Hook::sync_fn(move |_, metrics| {
+        if !max_lifetime.is_zero() && metrics.age() >= max_lifetime {
+            return Err(HookError::message("connection reached maxLifetimeMs; closing"));
+        }
+        if !idle_timeout.is_zero() && metrics.last_used() >= idle_timeout {
+            return Err(HookError::message("connection idle for idleTimeoutMs; closing"));
+        }
+        Ok(())
+    })
 }
 
 fn writable_check(interval: Duration) -> Hook {

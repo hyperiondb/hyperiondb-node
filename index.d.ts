@@ -28,6 +28,9 @@ export interface PoolOptions {
   acquireTimeoutMs?: number
   statementTimeoutMs?: number
   validationIntervalMs?: number
+  maxLifetimeMs?: number
+  idleTimeoutMs?: number
+  maxCachedStatements?: number
   mode?: string
   applicationName?: string
 }
